@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0f2233" />
+    <!-- Иконка вшита в разметку: без неё браузер просит /favicon.ico и пишет 404 в консоль. -->
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f2233'/%3E%3Cpath d='M5 16c4-5 10-7 15-4l6 4-6 4c-5 3-11 1-15-4z' fill='%237fd4c1'/%3E%3Ccircle cx='10' cy='14' r='1.7' fill='%230f2233'/%3E%3C/svg%3E" />
+    <title>Рыбалка</title>
+  </head>
+  <body>
+    <main class="shell">
+      <section class="viewport" id="viewport" aria-label="Игровое море">
+        <div id="bay" aria-hidden="true"></div>
+        <canvas id="visibility" aria-hidden="true" hidden></canvas>
+        <div class="vignette" aria-hidden="true"></div>
+        <div class="hud">
+          <div class="hud-left">
+            <div class="chip location"><span id="pin"></span><span id="location">Старый причал</span></div>
+            <div id="route" class="chip route" hidden><span id="bearing">↑</span><span id="destination"></span></div>
+          </div>
+          <div class="hud-right">
+            <div class="light chip" id="lamp" hidden>
+              <span id="lamp-icon"></span><span>Фонарь</span><strong id="clock">0:00</strong>
+              <div class="light-track"><div id="light-level"></div></div>
+            </div>
+            <span class="chip balance" id="balance" hidden><span id="coin-icon"></span><strong id="balance-value">0</strong></span>
+            <button type="button" class="chip hold-button" id="hold-toggle" hidden><span id="hold-icon"></span>Трюм <strong id="hold-count">0</strong></button>
+            <button type="button" class="chip hold-button" id="map-toggle" aria-haspopup="dialog" aria-controls="chart" aria-expanded="false" hidden><span id="map-icon"></span>Карта</button>
+            <button type="button" class="chip hold-button" id="sound-toggle" aria-pressed="false" title="Звук вкл/выкл">
+              <span id="sound-icon"></span><span id="sound-state">Звук</span>
+            </button>
+          </div>
+        </div>
+        <aside id="side" class="side" aria-label="Панель игры" hidden></aside>
+        <div id="touch-steer" class="steer" hidden aria-label="Управление лодкой">
+          <button type="button" data-steer="up" aria-label="Вверх">↑</button>
+          <button type="button" data-steer="left" aria-label="Влево">←</button>
+          <button type="button" data-steer="down" aria-label="Вниз">↓</button>
+          <button type="button" data-steer="right" aria-label="Вправо">→</button>
+        </div>
+        <section class="command" id="command">
+          <div class="command-copy">
+            <p class="speaker" id="speaker"></p>
+            <h2 id="heading">Причал</h2>
+            <p id="copy"></p>
+          </div>
+          <div class="actions" id="actions"></div>
+        </section>
+        <!-- Этап 4: заброс, ожидание поклёвки, вываживание. Слой между панелью команд и картой. -->
+        <section class="fishing" id="fishing" aria-label="Рыбалка" hidden>
+          <div class="fishing-head">
+            <p class="speaker" id="fishing-speaker"></p>
+            <h2 id="fishing-heading"></h2>
+          </div>
+          <div class="fishing-body">
+            <!-- Заброс: удержание кнопки или пробела поднимает стрелку, отпускание - бросок. -->
+            <div class="cast" id="cast" hidden>
+              <p class="cast-copy" id="cast-copy">Удерживай <kbd>Space</kbd> или кнопку: стрелка ползёт вверх. Отпусти в зелёной зоне.</p>
+              <div class="cast-track" id="cast-track">
+                <div class="cast-zones" id="cast-zones" aria-hidden="true"></div>
+                <div class="cast-needle" id="cast-needle" aria-hidden="true"></div>
+              </div>
+              <div class="cast-legend" id="cast-legend" aria-hidden="true"></div>
+              <button type="button" class="action primary" id="cast-button">Забросить</button>
+            </div>
+            <!-- Ожидание поклёвки: клики по кольцу сокращают ожидание. -->
+            <div class="wait" id="waiting" hidden>
+              <button type="button" class="bite-ring" id="bite-ring" aria-label="Ускорить поклёвку">
+                <span class="bite-ring-core"></span>
+              </button>
+              <p class="wait-copy" id="wait-copy">Клюёт. Кликай по кругу, чтобы скоратить ожидание.</p>
+            </div>
+            <!-- Вываживание: держи маркер в защищённой зоне, W/↑ тянет, S/↓ ослабляет. -->
+            <div class="fight" id="fight" hidden>
+              <div class="fight-fish" id="fight-fish"></div>
+              <div class="fight-body">
+                <div class="fight-head">
+                  <span id="fight-name"></span>
+                  <strong id="fight-progress">0%</strong>
+                </div>
+                <div class="reel-track" id="reel-track">
+                  <div class="reel-zone" id="reel-zone"></div>
+                  <div class="reel-marker" id="reel-marker"></div>
+                </div>
+                <p class="fight-help" id="fight-help"></p>
+              </div>
+            </div>
+            <!-- Улов на борту: ждём решения - в трюм или обратно в воду. -->
+            <div class="stow" id="stow" hidden>
+              <div class="stow-fish" id="stow-fish"></div>
+              <p class="stow-copy" id="stow-copy"></p>
+            </div>
+          </div>
+        </section>
+        <section id="chart" class="chart" role="dialog" aria-modal="true" aria-labelledby="chart-title" hidden>
+          <header class="chart-header">
+            <div><h2 id="chart-title">Карта вод</h2><p>Выбери остров и курс проложит лодка.</p></div>
+            <button type="button" id="chart-close" class="action" aria-label="Закрыть карту">×</button>
+          </header>
+          <div class="chart-body">
+            <div id="chart-water" class="chart-water">
+              <svg preserveAspectRatio="none" aria-hidden="true">
+                <g id="chart-survey"></g>
+                <line id="chart-route"></line>
+              </svg>
+              <button type="button" id="chart-dock-pin" class="chart-pin dock-pin" aria-label="Курс к причалу" title="Причал">⌂</button>
+              <span id="chart-boat" class="chart-boat" aria-label="Лодка" title="Лодка"></span>
+            </div>
+            <div class="chart-list" id="chart-list"></div>
+          </div>
+        </section>
+        <div id="announcement" class="sr-only" role="status"></div>
+      </section>
+      <footer class="controls">
+        <span><kbd>WASD</kbd> или <kbd>↑↓←→</kbd> Лодка и вываживание</span>
+        <span><kbd>Space</kbd> Заброс</span>
+        <span><kbd>E</kbd> Действие</span>
+        <span><kbd>I</kbd> Трюм</span>
+        <span><kbd>M</kbd> Карта</span>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
