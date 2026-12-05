@@ -20,6 +20,40 @@ import {
   newGameState,
 } from '../src/game'
 import { ELEMENT_IDS } from '../src/ui'
+import { SHIP_RADIUS, SHORE_GAP, islandGap, islandRadius, shorePoint } from '../src/terrain'
+
+/** Отход от берега в море: больше двойного габарита корпуса, до причала не дойдёт. */
+const OVERSEA = SHORE_GAP + SHIP_RADIUS + 20
+
+/** Лодка у берега острова id: вершина силуэта (её ставит arriveAt) плюс отход в море. */
+function offShore(id) {
+  const island = ISLANDS[id]
+  const from = { x: island.x + islandRadius(island) + SHORE_GAP + SHIP_RADIUS + 40, y: island.y }
+  const [vx, vy] = shorePoint(id, island.x, island.y, islandRadius(island), from.x, from.y)
+  const len = Math.hypot(vx - island.x, vy - island.y) || 1
+  const boat = {
+    ...newGameState().boat,
+    x: vx + ((vx - island.x) / len) * OVERSEA,
+    y: vy + ((vy - island.y) / len) * OVERSEA,
+  }
+  return new Game(deps(new MemoryStorage()), { ...newGameState(), island: id, boat })
+}
+
+/** Ручный курс к точке: каждый кадр задаём удержанные направления, затем шаг модели. */
+function steerTo(g, x, y, frames) {
+  for (let i = 0; i < frames && g.phase === 'sailing'; i++) {
+    g.setInput('right', x > g.boat.x)
+    g.setInput('left', x < g.boat.x)
+    g.setInput('down', y > g.boat.y)
+    g.setInput('up', y < g.boat.y)
+    g.tick(1 / 60)
+    // Кадр причала не считаем: arriveAt ставит лодку в вершину силуэта, то есть на сушу.
+    if (g.phase !== 'sailing') break
+    for (const island of Object.values(ISLANDS))
+      assert.ok(islandGap(g.boat.x, g.boat.y, island) >= SHIP_RADIUS - 0.001,
+        `лодка на суше ${island.id} на кадре ${i}: зазор ${islandGap(g.boat.x, g.boat.y, island)}`)
+  }
+}
 
 /** Хранилище-заглушка в памяти. */
 class MemoryStorage {
@@ -488,4 +522,84 @@ test('разметка содержит все id оверлея', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
   const missing = ELEMENT_IDS.filter(id => !html.includes(`id="${id}"`))
   assert.deepEqual(missing, [])
+})
+
+test('автопилот: лодка уходит в море и не заходит на сушу', () => {
+  const g = offShore('harbor')
+  assert.equal(g.departTo('reef'), true)
+  let frames = 0
+  while (g.phase === 'sailing' && frames < 3000) {
+    g.tick(1 / 60)
+    frames++
+    // Кадр причала не считаем: arriveAt ставит лодку в вершину силуэта, то есть на сушу.
+    if (g.phase !== 'sailing') break
+    for (const island of Object.values(ISLANDS))
+      assert.ok(islandGap(g.boat.x, g.boat.y, island) >= SHIP_RADIUS - 0.001,
+        `лодка на суше ${island.id} на кадре ${frames}`)
+  }
+  assert.equal(g.phase, 'dock')
+  assert.equal(g.island, 'reef')
+  assert.ok(frames < 3000, 'лодка дошла до острова')
+})
+
+test('колизия: лодка, идущая в остров, стоит у берега и не проскальзывает боком', () => {
+  const reef = ISLANDS.reef
+  const g = offShore('reef')
+  assert.equal(g.departTo('deepwater'), true)
+  g.setAutoPilot(false)
+  // Курс прямо в остров, с которого отправились: причал к нему запрещён, лодка встаёт у берега.
+  steerTo(g, reef.x, reef.y, 600)
+  assert.equal(g.phase, 'sailing', 'к покинутому острову лодка не причаливает')
+  assert.ok(islandGap(g.boat.x, g.boat.y, reef) >= SHIP_RADIUS - 0.001,
+    `лодка встала на суше: зазор ${islandGap(g.boat.x, g.boat.y, reef)}`)
+  // Долгий курс вдоль берега не должен стаскивать лодку на сушу.
+  steerTo(g, reef.x, reef.y + islandRadius(reef) + SHIP_RADIUS + 80, 600)
+  steerTo(g, reef.x, reef.y - islandRadius(reef) - SHIP_RADIUS - 80, 600)
+  assert.equal(g.phase, 'sailing', 'ручной курс к чужому острову - это ещё не причал')
+})
+
+test('автопилот выключен, клавиши отпущены - лодка стоит', () => {
+  const g = offShore('harbor')
+  assert.equal(g.departTo('reef'), true)
+  g.setAutoPilot(false)
+  assert.equal(g.destinationIsland(), null, 'без автопилота цели нет')
+  const start = { x: g.boat.x, y: g.boat.y }
+  for (let i = 0; i < 60; i++) g.tick(1 / 60)
+  assert.equal(g.boat.vx, 0)
+  assert.equal(g.boat.vy, 0)
+  assert.equal(g.boat.x, start.x)
+  assert.equal(g.boat.y, start.y)
+  assert.equal(g.phase, 'sailing')
+})
+
+test('ручной курс: лодка причаливает к любому острову, к берегу которого подошла', () => {
+  const g = offShore('harbor')
+  assert.equal(g.departTo('reef'), true)
+  g.setAutoPilot(false)
+  steerTo(g, ISLANDS.deepwater.x, ISLANDS.deepwater.y, 3000)
+  assert.equal(g.phase, 'dock')
+  assert.equal(g.island, 'deepwater')
+  assert.equal(g.boat.atSea, false)
+})
+
+test('после отплытия покинутый остров не принимает лодку обратно', () => {
+  const g = offShore('harbor')
+  assert.equal(g.departTo('reef'), true)
+  g.setAutoPilot(false)
+  // Курс на покинутый остров: лодка встаёт у берега, но причал к нему запрещён.
+  steerTo(g, ISLANDS.harbor.x, ISLANDS.harbor.y, 600)
+  assert.equal(g.phase, 'sailing', 'гистерезис: без отплытия назад лодка не причаливает')
+  steerTo(g, ISLANDS.harbor.x, ISLANDS.harbor.y, 240)
+  assert.equal(g.phase, 'sailing')
+})
+
+test('тумблер автопилота сохраняется, старый сейв включает его', () => {
+  const storage = new MemoryStorage()
+  const g = new Game(deps(storage))
+  assert.equal(g.autoPilot, true)
+  g.setAutoPilot(false)
+  assert.equal(g.autoPilot, false)
+  assert.equal(new Game(deps(storage)).autoPilot, false, 'выключенный автопилот дочитан из сейва')
+  storage.setItem(SAVE_KEY, JSON.stringify({ version: 1, money: { coins: 5 }, island: 'harbor' }))
+  assert.equal(new Game(deps(storage)).autoPilot, true, 'сейв без поля грузится с автопилотом')
 })

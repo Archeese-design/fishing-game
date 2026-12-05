@@ -518,13 +518,20 @@ export class Interface {
       this.lampEl.classList.toggle('low', share <= LAMP_LOW)
     }
     const boat = this.game.boat
-    const target = this.targetIsland()
-    if (phase === 'sailing' && target) {
+    if (!this.game.autoPilot && (phase === 'sailing' || phase === 'night')) {
+      // Ручной курс: цели нет, зато виден компасный курс лодки - нос смотрит туда же.
       this.routeEl.hidden = false
-      this.destinationEl.textContent = target.name
-      this.bearingEl.textContent = bearing(boat.x, boat.y, target.x, target.y)
+      this.destinationEl.textContent = 'Ручной курс'
+      this.bearingEl.textContent = headingDeg(boat.angle)
     } else {
-      this.routeEl.hidden = true
+      const target = this.targetIsland() ?? this.game.destinationIsland()
+      if ((phase === 'sailing' || phase === 'night') && target) {
+        this.routeEl.hidden = false
+        this.destinationEl.textContent = target.name
+        this.bearingEl.textContent = bearing(boat.x, boat.y, target.x, target.y)
+      } else {
+        this.routeEl.hidden = true
+      }
     }
     const count = this.game.holdCount()
     if (this.holdCountEl.textContent !== String(count)) {
@@ -771,6 +778,12 @@ export class Interface {
 
   // ---------- Вид панели команд ----------
 
+  /** Тумблер автопилота. Текст кнопки называет действие, поэтому работает и на тач. */
+  private toggleAutoPilot() {
+    this.game.setAutoPilot(!this.game.autoPilot)
+    this.render()
+  }
+
   private viewFor(phase: Phase): View {
     const island = this.game.currentIsland()
     const where = island?.name ?? 'Море'
@@ -799,9 +812,16 @@ export class Interface {
         return {
           speaker: 'Море',
           heading: where,
-          copy: 'Автопилот ведёт лодку к острову. Клавиши WASD или стрелки берут курс вручную, отпустишь - автопилот снова поведёт. К причалу можно вернуться в любой момент.',
+          copy: this.game.autoPilot
+            ? 'Автопилот ведёт лодку к острову. Клавиши WASD или стрелки берут курс вручную, отпустишь - автопилот снова поведёт. К причалу можно вернуться в любой момент.'
+            : 'Ручной курс: лодка плывёт туда, куда держишь WASD или стрелку, отпустишь - встанет. Подойди к любому острову - причалишь. Клавиша P возвращает автопилот.',
           actions: [
             { label: 'Заброс', kind: 'primary', shortcut: 'E', run: () => this.beginFishing() },
+            {
+              label: this.game.autoPilot ? 'Выключить автопилот' : 'Включить автопилот',
+              shortcut: 'P',
+              run: () => this.toggleAutoPilot(),
+            },
             { label: 'Вернуться к причалу', kind: 'danger', run: () => this.game.dock() },
             { label: 'Трюм', run: () => this.toggleSide('hold') },
           ],
@@ -858,8 +878,15 @@ export class Interface {
         return {
           speaker: 'Ночь',
           heading: 'Остров маяка',
-          copy: 'Фонарь тратится каждую секунду. Отпусти клавиши - автопилот сам поведёт лодку к маяку. Дойти надо, пока горит свет.',
+          copy: this.game.autoPilot
+            ? 'Фонарь тратится каждую секунду. Отпусти клавиши - автопилот сам поведёт лодку к маяку. Дойти надо, пока горит свет.'
+            : 'Ручной курс: держи WASD или стрелку, отпустишь - лодка встанет во тьме. Дойди до маяка, пока фонарь горит: чужой причал ночь прервёт. Клавиша P возвращает автопилот.',
           actions: [
+            {
+              label: this.game.autoPilot ? 'Выключить автопилот' : 'Включить автопилот',
+              shortcut: 'P',
+              run: () => this.toggleAutoPilot(),
+            },
             { label: 'Вернуться к причалу', kind: 'danger', run: () => this.game.dock() },
             { label: 'Трюм', run: () => this.toggleSide('hold') },
           ],
@@ -952,6 +979,14 @@ export class Interface {
       event.preventDefault()
       return
     }
+    if (event.code === 'KeyP') {
+      // Тумблер автопилота: работает только там, где лодкой правят.
+      if (this.game.phase === 'sailing' || this.game.phase === 'night') {
+        this.toggleAutoPilot()
+        event.preventDefault()
+      }
+      return
+    }
     if (event.code === 'KeyE' && !this.chart.opened) {
       const button = this.actionsEl.querySelector<HTMLButtonElement>('.action:not([disabled])')
       if (button) {
@@ -995,6 +1030,12 @@ export class Interface {
 
 /** Стрелка курса: восемь направлений по углу на остров. */
 const ARROWS = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'] as const
+
+/** Компасный курс лодки в градусах: 0 - нос вверх, отсчёт по часовой. */
+function headingDeg(angle: number): string {
+  const deg = Math.round(((angle * 180) / Math.PI + 360) % 360)
+  return `${String(deg).padStart(3, '0')}°`
+}
 
 function bearing(fromX: number, fromY: number, toX: number, toY: number): string {
   const angle = Math.atan2(toY - fromY, toX - fromX)

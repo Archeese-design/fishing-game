@@ -12,6 +12,9 @@ export const WORLD_H = 2700
 /** Зазор между берегом и точкой прибытия лодки. */
 export const SHORE_GAP = 46
 
+/** Габарит корпуса лодки: нос не должен заходить в нарисованный берег. */
+export const SHIP_RADIUS = 22
+
 /** Остров с размером, достаточным для геометрии (без импорта из game.ts - циклов нет). */
 export interface IslandShape {
   spots: number
@@ -25,6 +28,52 @@ export function clamp(value: number, min: number, max: number): number {
 /** Радиус острова: одна формула на карту, силуэт и прибытие. */
 export function islandRadius(island: IslandShape): number {
   return 60 + island.spots * 22 + island.maxSellers * 8
+}
+
+/**
+ * Зазор от точки до силуэта острова: сколько единиц до суши, меньше нуля - точка на суше.
+ * Силуэт звездообразный (16 вершин по углу), поэтому радиус по направлению берём
+ * линейкой между двумя соседними вершинами.
+ */
+export function islandGap(
+  x: number,
+  y: number,
+  island: { id: string; x: number; y: number } & IslandShape,
+): number {
+  const cx = island.x
+  const cy = island.y
+  const angle = Math.atan2(y - cy, x - cx)
+  const points = islandPoints(island.id, cx, cy, islandRadius(island))
+  const step = (Math.PI * 2) / points.length
+  const norm = (angle % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
+  const index = Math.floor(norm / step)
+  const [ax, ay] = points[index]
+  const [bx, by] = points[(index + 1) % points.length]
+  const t = (norm - index * step) / step
+  const near = Math.hypot(ax - cx, ay - cy)
+  const far = Math.hypot(bx - cx, by - cy)
+  return Math.hypot(x - cx, y - cy) - (near + (far - near) * t)
+}
+
+/**
+ * Лодка врезается в остров: шаг в точку (x, y) запрещён, если он уводил её
+ * на сушу (зазор меньше корпуса) из точки (fromX, fromY).
+ *
+ * Проверка двусторонняя: пускает из кромки наружу и вдоль берега, а внутрь не пускает.
+ * Иначе лодка залипла бы на берегу - причал ставит её в вершину силуэта, то есть на сушу.
+ */
+export function blockedByIsland(
+  x: number,
+  y: number,
+  fromX: number,
+  fromY: number,
+  islands: ReadonlyArray<{ id: string; x: number; y: number } & IslandShape>,
+): boolean {
+  return islands.some(island => {
+    const now = islandGap(x, y, island)
+    if (now >= SHIP_RADIUS) return false
+    return now < islandGap(fromX, fromY, island)
+  })
 }
 
 /** Детерминированный ГПСЧ по строковому seed: один остров - один силуэт. */

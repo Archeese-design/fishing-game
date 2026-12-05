@@ -5,7 +5,7 @@
  * Все сущности, которые попадают в сохранение, имеют стабильные строковые ID.
  */
 
-import { SHORE_GAP, WORLD_H, WORLD_W, clamp, islandRadius, shorePoint } from './terrain';
+import { SHORE_GAP, WORLD_H, WORLD_W, blockedByIsland, clamp, islandGap, islandRadius, shorePoint } from './terrain';
 
 export type Phase =
   | 'dock'
@@ -276,6 +276,8 @@ export interface GameState {
   lamp: Lamp;
   boat: Boat;
   island: IslandId; // текущий остров (домашний причал)
+  /** Автопилот ведёт лодку сам. Выключен - курс только от клавиш и тач-стика. */
+  autoPilot: boolean;
   discovered: IslandId[];
   ownedUpgrades: UpgradeId[];
   nightTargetReached: boolean;
@@ -308,6 +310,7 @@ export function newGameState(): GameState {
     lamp: { charge: DEFAULT_TUNING.lampStart, on: false },
     boat: { x: ISLANDS.harbor.x, y: ISLANDS.harbor.y, vx: 0, vy: 0, angle: 0, atSea: false },
     island: 'harbor',
+    autoPilot: true,
     discovered: ['harbor'],
     ownedUpgrades: [],
     nightTargetReached: false,
@@ -359,6 +362,12 @@ export class Game {
   private input: Record<SteerDir, boolean> = { up: false, down: false, left: false, right: false };
   /** Курс игрока в текущем кадре боя; сбрасывается в `tick`, в сохранение не идёт. */
   private reelNudge = 0;
+  /**
+   * С какого острова ушла лодка при ручном курсе. Нужен, чтобы сразу после
+   * отплытия она не причалила обратно к тому же берегу. В сохранение не идёт:
+   * прибытие перезаписывает его.
+   */
+  private freeSailFrom: IslandId | null = null;
   /** Слушатели фаз (ui.ts подписывается на них). */
   private onPhaseChange: Array<(phase: Phase, prev: Phase) => void> = [];
   private onMessage: Array<(text: string) => void> = [];
@@ -409,6 +418,7 @@ export class Game {
           vx: 0, vy: 0, angle: 0, atSea: false,
         },
         island: ISLANDS[parsed.island as IslandId] ? parsed.island : 'harbor',
+        autoPilot: parsed.autoPilot !== false,
         discovered: Array.isArray(parsed.discovered) ? parsed.discovered.filter((i: string) => ISLANDS[i as IslandId]) : ['harbor'],
         ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades.filter((u: string) => UPGRADES[u as UpgradeId]) : [],
         nightTargetReached: !!parsed.nightTargetReached,
@@ -463,6 +473,8 @@ export class Game {
   get discovered() { return [...this.state.discovered]; }
   get ownedUpgrades() { return [...this.state.ownedUpgrades]; }
   get nightTargetReached() { return this.state.nightTargetReached; }
+  /** Автопилот ведёт лодку сам. Выключен - курс только от клавиш и тач-стика. */
+  get autoPilot() { return this.state.autoPilot; }
   /** Остаток ожидания поклёвки, сек (0 - пора вываживать). */
   get waitLeft() { return this.state.waitLeft; }
   /** Выловленная рыба ждёт укладки в трюм. */
@@ -492,6 +504,17 @@ export class Game {
   }
 
   /**
+   * Включить или выключить автопилот. При выключении лодка без удержанного
+   * направления стоит на месте: автопилот больше не выбирает цель за игрока.
+   */
+  setAutoPilot(on: boolean) {
+    if (this.state.autoPilot === on) return;
+    this.state.autoPilot = on;
+    this.emitMsg(on ? 'Автопилот включён.' : 'Автопилот выключен. Курс только на клавишах.');
+    this.writeSave();
+  }
+
+  /**
    * Курс в бою: -1 - отдавать шнур, +1 - тянуть на себя.
    * Он не сохраняется: интерфейс пишет его каждый кадр, а `tick` обнуляет,
    * поэтому залипшая клавиша не может зажать маркер у края шкалы.
@@ -505,6 +528,7 @@ export class Game {
    * null, когда лодка стоит и автопилоту некуда идти.
    */
   destinationIsland(): Island | null {
+    if (!this.state.autoPilot) return null;
     if (this.state.phase === 'night') {
       return ISLANDS[this.tuning.nightTarget] ?? null;
     }
@@ -529,6 +553,7 @@ export class Game {
     if (this.state.phase !== 'dock') return false;
     const target = ISLANDS[islandId];
     if (!target) return false;
+    this.freeSailFrom = this.state.island;
     this.state.island = islandId;
     this.state.boat.atSea = true;
     this.setPhase('sailing');
@@ -1039,7 +1064,8 @@ export class Game {
 
   /**
    * Шаг плавания: автопилот ведёт к цели, удержанное направление задаёт курс вручную.
-   * Лодка никогда не выходит за габариты мира, а у цели встаёт к берегу.
+   * Лодка никогда не выходит за габариты мира, не заходит на сушу острова и
+   * причаливает, когда корпус подошёл к берегу на `SHORE_GAP`.
    */
   private sail(dt: number) {
     const boat = this.state.boat;
@@ -1070,10 +1096,22 @@ export class Game {
     }
 
     if (dx !== 0 || dy !== 0) {
-      boat.angle = Math.atan2(dy, dx);
+      // Компасный угол: 0 - нос вверх, положительный по часовой. Текстура лодки,
+      // заброс (castPoint) и маркер на карте считают угол от того же направления.
+      boat.angle = Math.atan2(dx, -dy);
       const speed = DEFAULT_TUNING.sailSpeed * dt;
-      boat.x = clamp(boat.x + dx * speed, 0, WORLD_W);
-      boat.y = clamp(boat.y + dy * speed, 0, WORLD_H);
+      const islands = Object.values(ISLANDS);
+      const stepX = clamp(boat.x + dx * speed, 0, WORLD_W);
+      const stepY = clamp(boat.y + dy * speed, 0, WORLD_H);
+      // Боком вдоль берега не залипаем: пробуем полный шаг, затем только X, затем только Y.
+      if (!blockedByIsland(stepX, stepY, boat.x, boat.y, islands)) {
+        boat.x = stepX;
+        boat.y = stepY;
+      } else if (!blockedByIsland(stepX, boat.y, boat.x, boat.y, islands)) {
+        boat.x = stepX;
+      } else if (!blockedByIsland(boat.x, stepY, boat.x, boat.y, islands)) {
+        boat.y = stepY;
+      }
       boat.vx = dx * speed;
       boat.vy = dy * speed;
     } else {
@@ -1081,7 +1119,14 @@ export class Game {
       boat.vy = 0;
     }
 
-    if (target && Math.hypot(target.x - boat.x, target.y - boat.y) <= islandRadius(target) + SHORE_GAP) {
+    if (!this.state.autoPilot) {
+      // Ручной курс: причаливаем к любому острову, к берегу которого подошли,
+      // кроме того, с которого отправились - иначе отплытие было бы невозможным.
+      const near = Object.values(ISLANDS)
+        .filter(i => i.id !== this.freeSailFrom && islandGap(boat.x, boat.y, i) <= SHORE_GAP)
+        .sort((a, b) => Math.hypot(a.x - boat.x, a.y - boat.y) - Math.hypot(b.x - boat.x, b.y - boat.y))[0];
+      if (near) this.arriveAt(near);
+    } else if (target && islandGap(boat.x, boat.y, target) <= SHORE_GAP) {
       this.arriveAt(target);
     }
   }
@@ -1097,13 +1142,22 @@ export class Game {
     this.input = { up: false, down: false, left: false, right: false };
     this.discover(target.id);
     this.state.island = target.id;
+    this.freeSailFrom = target.id;
     if (this.state.phase === 'night') {
-      this.reachLighthouse();
-    } else {
+      if (target.id === this.tuning.nightTarget) {
+        this.reachLighthouse();
+        return;
+      }
+      // Ручной курс ночью: причал к чужому острову - ночь прервана, не победа.
+      this.state.lamp.on = false;
       this.setPhase('dock');
-      this.emitMsg(`Причалили к ${target.name}.`);
+      this.emitMsg(`Причалили к ${target.name}. Ночь прервана.`);
       this.writeSave();
+      return;
     }
+    this.setPhase('dock');
+    this.emitMsg(`Причалили к ${target.name}.`);
+    this.writeSave();
   }
 
   /** Новая игра (сброс с подтверждением снаружи). */
