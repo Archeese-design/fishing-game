@@ -8,7 +8,6 @@ import {
   DEFAULT_TUNING,
   FISH,
   Game,
-  ISLANDS,
   UPGRADES,
   type FishId,
   type IslandId,
@@ -17,10 +16,11 @@ import {
 } from './game'
 import { ICONS, fishSvg } from './art'
 import { Chart } from './chart'
+import { Sound } from './sound'
 
 /** id разметки, без которых оверлей не работает (проверяются в тестах). */
 export const ELEMENT_IDS = [
-  'viewport', 'bay', 'visibility', 'vignette',
+  'viewport', 'bay', 'visibility',
   'pin', 'location', 'route', 'bearing', 'destination',
   'lamp', 'lamp-icon', 'clock', 'light-level',
   'balance', 'coin-icon', 'balance-value',
@@ -29,6 +29,12 @@ export const ELEMENT_IDS = [
   'side', 'touch-steer', 'command', 'speaker', 'heading', 'copy', 'actions',
   'chart', 'chart-title', 'chart-close', 'chart-water', 'chart-survey', 'chart-route',
   'chart-dock-pin', 'chart-boat', 'chart-list', 'announcement',
+  'fishing', 'fishing-speaker', 'fishing-heading',
+  'cast', 'cast-copy', 'cast-track', 'cast-zones', 'cast-needle', 'cast-legend', 'cast-button',
+  'waiting', 'bite-ring', 'wait-copy',
+  'fight', 'fight-fish', 'fight-name', 'fight-progress', 'reel-track', 'reel-zone', 'reel-marker', 'fight-help',
+  'stow', 'stow-fish', 'stow-copy',
+  'sound-toggle', 'sound-icon', 'sound-state',
 ] as const
 
 function el<T extends HTMLElement>(id: string): T {
@@ -69,6 +75,14 @@ const STEER_DIRS: readonly SteerDir[] = ['up', 'down', 'left', 'right']
 const MESSAGE_MS = 4200
 /** Заряд фонаря ниже этой доли считается тревожным. */
 const LAMP_LOW = 0.25
+/** Скорость набора силы заброса: доля шкалы в секунду. */
+const CAST_RAMP = 0.75
+/** Центр зелёной зоны - сюда бросает клик по кнопке без удержания. */
+const CAST_PERFECT = 0.725
+/** После броска игнорируем повторы отпускания, пока стрелка не вернётся в начало. */
+const CAST_DEBOUNCE_MS = 500
+/** Нажатие короче этого - не набор силы, а бросок в центр зелёной зоны. */
+const CAST_TAP_MS = 180
 
 export class Interface {
   private readonly game: Game
@@ -93,11 +107,51 @@ export class Interface {
   private readonly announcementEl: HTMLElement
   private readonly steerEl: HTMLElement
   private readonly chart: Chart
+  private readonly sound: Sound
+  private readonly fishingEl: HTMLElement
+  private readonly fishingSpeakerEl: HTMLElement
+  private readonly fishingHeadingEl: HTMLElement
+  private readonly castEl: HTMLElement
+  private readonly castCopyEl: HTMLElement
+  private readonly castZonesEl: HTMLElement
+  private readonly castNeedleEl: HTMLElement
+  private readonly castLegendEl: HTMLElement
+  private readonly castButtonEl: HTMLButtonElement
+  private readonly waitingEl: HTMLElement
+  private readonly biteRingEl: HTMLButtonElement
+  private readonly waitCopyEl: HTMLElement
+  private readonly fightEl: HTMLElement
+  private readonly fightFishEl: HTMLElement
+  private readonly fightNameEl: HTMLElement
+  private readonly fightProgressEl: HTMLElement
+  private readonly reelZoneEl: HTMLElement
+  private readonly reelMarkerEl: HTMLElement
+  private readonly fightHelpEl: HTMLElement
+  private readonly stowEl: HTMLElement
+  private readonly stowFishEl: HTMLElement
+  private readonly stowCopyEl: HTMLElement
+  private readonly soundToggleEl: HTMLButtonElement
+  private readonly soundIconEl: HTMLElement
+  private readonly soundStateEl: HTMLElement
 
   private sideMode: SideMode | null = null
   private message: { text: string; at: number } | null = null
   /** Какие направления удерживает человек прямо сейчас (клавиши и тач-стик). */
   private steerHeld: Record<SteerDir, boolean> = { up: false, down: false, left: false, right: false }
+  /** Сила заброса 0..1; копится, пока удерживают пробел или кнопку. */
+  private castPower = 0
+  /** Идёт набор силы - стрелка идёт вверх, отпускание бросает. */
+  private castHeld = false
+  /** Момент последнего броска: защита от двойного броска одним нажатием. */
+  private castReleasedAt = 0
+  /** Момент нажатия: отличаем короткий бросок от набора силы. */
+  private castPressedAt = 0
+  /** Курс стрелки набора: 1 вверх, -1 вниз. */
+  private castDir = 1
+  /** Усилие вываживания -1..1, которое в последний раз записали в модель. */
+  private reelCourse = 0
+  /** Полосы шкалы уже построены? Строим один раз на лени. */
+  private castZonesReady = false
 
   constructor(game: Game) {
     this.game = game
@@ -121,28 +175,65 @@ export class Interface {
     this.actionsEl = el('actions')
     this.announcementEl = el('announcement')
     this.steerEl = el('touch-steer')
+    this.sound = new Sound()
+    this.fishingEl = el('fishing')
+    this.fishingSpeakerEl = el('fishing-speaker')
+    this.fishingHeadingEl = el('fishing-heading')
+    this.castEl = el('cast')
+    this.castCopyEl = el('cast-copy')
+    this.castZonesEl = el('cast-zones')
+    this.castNeedleEl = el('cast-needle')
+    this.castLegendEl = el('cast-legend')
+    this.castButtonEl = el<HTMLButtonElement>('cast-button')
+    this.waitingEl = el('waiting')
+    this.biteRingEl = el<HTMLButtonElement>('bite-ring')
+    this.waitCopyEl = el('wait-copy')
+    this.fightEl = el('fight')
+    this.fightFishEl = el('fight-fish')
+    this.fightNameEl = el('fight-name')
+    this.fightProgressEl = el('fight-progress')
+    this.reelZoneEl = el('reel-zone')
+    this.reelMarkerEl = el('reel-marker')
+    this.fightHelpEl = el('fight-help')
+    this.stowEl = el('stow')
+    this.stowFishEl = el('stow-fish')
+    this.stowCopyEl = el('stow-copy')
+    this.soundToggleEl = el<HTMLButtonElement>('sound-toggle')
+    this.soundIconEl = el('sound-icon')
+    this.soundStateEl = el('sound-state')
 
     this.pinEl.innerHTML = ICONS.pin
     el('coin-icon').innerHTML = ICONS.coin
     el('hold-icon').innerHTML = ICONS.hold
     el('map-icon').innerHTML = ICONS.map
     el('lamp-icon').innerHTML = ICONS.lamp
+    this.syncSoundButton()
 
     this.chart = new Chart(game, (islandId) => this.courseTo(islandId))
 
     game.onPhase(() => {
       this.message = null
       this.sideMode = null
+      this.castHeld = false
       this.render()
     })
     game.onMsg((text) => this.announce(text))
     game.onCoins(() => this.renderHud())
+    game.onEvent((event) => this.sound.play(event))
+
+    this.wireSoundButton()
+    this.wireCast()
+    this.wireBiteRing()
 
     window.addEventListener('keydown', (event) => {
       this.onSteerKey(event, true)
       this.onKey(event)
     })
-    window.addEventListener('keyup', (event) => this.onSteerKey(event, false))
+    window.addEventListener('keyup', (event) => {
+      this.onSteerKey(event, false)
+      // Отпускание пробела - бросок: кнопка ловит pointerup, клавиатура шлёт keyup.
+      if (event.code === 'Space') this.releaseCast()
+    })
     window.addEventListener('blur', () => this.clearSteer())
     this.wireTouchSteer()
     window.addEventListener('resize', () => {
@@ -155,13 +246,242 @@ export class Interface {
 
   // ---------- Каждый кадр ----------
 
-  tick(_deltaSeconds: number) {
+  tick(deltaSeconds: number) {
     this.chart.tick()
+    this.advanceCast(deltaSeconds)
+    // Модель обнуляет ввод в конце своего tick, поэтому удержание пишем заново каждый кадр.
+    this.syncSteer()
+    this.syncReel()
     this.renderHudTick()
+    this.renderFishing()
     if (this.message && Date.now() - this.message.at >= MESSAGE_MS) {
       this.message = null
       this.renderCommand()
     }
+  }
+
+  /** Набор силы заброса: стрелка идёт вверх-вниз, пока удерживают пробел или кнопку. */
+  private advanceCast(deltaSeconds: number) {
+    if (!this.castHeld || this.game.phase !== 'casting') return
+    let power = this.castPower + this.castDir * CAST_RAMP * deltaSeconds
+    if (power >= 1) {
+      power = 1
+      this.castDir = -1
+    } else if (power <= 0) {
+      power = 0
+      this.castDir = 1
+    }
+    this.castPower = power
+  }
+
+  /**
+   * Удержания курса: `game.setInput` помнит только текущий кадр,
+   * а `tick()` модели сбрасывает ввод, поэтому каждый кадр пишем все удерживаемые клавиши.
+   */
+  private syncSteer() {
+    for (const dir of STEER_DIRS) {
+      if (this.steerHeld[dir]) this.game.setInput(dir, true)
+    }
+  }
+
+  /**
+   * Вываживание: тянем (W/↑) или ослабляем (S/↓).
+   * Сам `reel()` зовёт модель в своём tick - интерфейс только задаёт усилие.
+   */
+  private syncReel() {
+    if (this.game.phase !== 'reeling') {
+      if (this.reelCourse !== 0) {
+        this.reelCourse = 0
+        this.game.setReelNudge(0)
+      }
+      return
+    }
+    const up = this.steerHeld.up
+    const down = this.steerHeld.down
+    const course = (up ? 1 : 0) - (down ? 1 : 0)
+    if (course !== this.reelCourse) this.reelCourse = course
+    this.game.setReelNudge(course)
+  }
+
+  // ---------- Заброс ----------
+
+  /** Кнопка звука: картинка, подпись и состояние переключателя. */
+  private syncSoundButton() {
+    const muted = this.sound.isMuted
+    this.soundToggleEl.setAttribute('aria-pressed', String(!muted))
+    this.soundIconEl.innerHTML = muted ? ICONS.soundOff : ICONS.sound
+    this.soundStateEl.textContent = muted ? 'Без звука' : 'Звук'
+    this.soundToggleEl.title = muted ? 'Звук выключен - нажми, чтобы включить' : 'Звук включён - нажми, чтобы выключить'
+  }
+
+  private wireSoundButton() {
+    this.soundToggleEl.addEventListener('click', () => {
+      this.sound.toggle()
+      this.syncSoundButton()
+    })
+  }
+
+  /**
+   * Заброс: удержание кнопки или пробела копит силу, отпускание бросает.
+   * Короткое нажатие - бросок в центр зелёной зоны: точный заброс без долгого удержания.
+   */
+  private wireCast() {
+    this.castButtonEl.addEventListener('pointerdown', () => this.pressCast())
+    this.castButtonEl.addEventListener('click', (event) => {
+      // Клик приходит и после отпускания мыши, и от клавиатуры на кнопке.
+      event.preventDefault()
+      this.castTap()
+    })
+    window.addEventListener('pointerup', () => this.releaseCast())
+    window.addEventListener('pointercancel', () => this.cancelCast())
+  }
+
+  /** Кольцо поклёвки: клик снимает секунду ожидания. */
+  private wireBiteRing() {
+    this.biteRingEl.addEventListener('click', () => {
+      this.game.biteClick()
+      this.renderFishing()
+    })
+  }
+
+  private pressCast() {
+    if (this.game.phase !== 'casting') return
+    this.castHeld = true
+    this.castPressedAt = Date.now()
+    this.castPower = 0
+    this.castDir = 1
+  }
+
+  private releaseCast() {
+    if (!this.castHeld) return
+    const tap = Date.now() - this.castPressedAt < CAST_TAP_MS
+    this.castHeld = false
+    this.throwCast(tap ? CAST_PERFECT : this.castPower)
+  }
+
+  private cancelCast() {
+    if (!this.castHeld) return
+    this.castHeld = false
+    this.castPower = 0
+  }
+
+  private castTap() {
+    if (this.castHeld) return
+    this.throwCast(CAST_PERFECT)
+  }
+
+  /** Бросок снасти. Защита от двойного броска: отпускание и клик - одно нажатие. */
+  private throwCast(power: number) {
+    if (this.game.phase !== 'casting') return
+    const now = Date.now()
+    if (now - this.castReleasedAt < CAST_DEBOUNCE_MS) return
+    this.castReleasedAt = now
+    this.castPower = 0
+    this.castHeld = false
+    this.game.cast(Math.min(1, Math.max(0, power)))
+    this.renderFishing()
+  }
+
+  /** Четыре полосы шкалы и расшивровка зон: строим один раз, лениво. */
+  private buildCastScale() {
+    if (this.castZonesReady) return
+    this.castZonesReady = true
+    const zones = DEFAULT_TUNING.castPowerZones
+    const edges = [0, zones[0], zones[1], zones[2], 1]
+    const kinds = ['bad', 'mid', 'good', 'bad']
+    for (let i = 0; i < kinds.length; i++) {
+      const band = document.createElement('div')
+      band.className = `cast-zone ${kinds[i]}`
+      band.style.flexGrow = String(edges[i + 1] - edges[i])
+      this.castZonesEl.appendChild(band)
+    }
+    const legend: Array<[string, string]> = [
+      ['bad', 'Красно: переброс или слабый заброс'],
+      ['mid', 'Жёлто: обычный шанс'],
+      ['good', 'Зелено: лучший шанс и редкая рыба'],
+    ]
+    for (const [kind, text] of legend) {
+      const row = document.createElement('span')
+      const swatch = document.createElement('i')
+      swatch.className = kind
+      row.append(swatch, document.createTextNode(text))
+      this.castLegendEl.appendChild(row)
+    }
+  }
+
+  // ---------- Рыбалка ----------
+
+  /** Слой рыбалки: что показываем в каждой фазе заброса, поклёвки, вываживания и укладки. */
+  private renderFishing() {
+    const phase = this.game.phase
+    const active = phase === 'casting' || phase === 'waiting' || phase === 'reeling' || phase === 'stowing'
+    this.fishingEl.hidden = !active
+    if (!active) {
+      this.castEl.hidden = true
+      this.waitingEl.hidden = true
+      this.fightEl.hidden = true
+      this.stowEl.hidden = true
+      return
+    }
+    const titles: Record<string, [string, string]> = {
+      casting: ['Заброс', this.islandName()],
+      waiting: ['Поклёвка', this.islandName()],
+      reeling: ['Вываживание', this.islandName()],
+      stowing: ['Улов на борту', this.islandName()],
+    }
+    const [fishingSpeaker, fishingHeading] = titles[phase]
+    this.fishingSpeakerEl.textContent = fishingSpeaker
+    this.fishingHeadingEl.textContent = fishingHeading
+
+    this.castEl.hidden = phase !== 'casting'
+    if (phase === 'casting') {
+      this.buildCastScale()
+      this.castNeedleEl.style.left = `${(this.castPower * 100).toFixed(2)}%`
+      this.castCopyEl.textContent = this.castHeld
+        ? 'Отпусти - снасть уйдёт в воду.'
+        : 'Удерживай Space или кнопку: стрелка ползёт вверх. Отпусти в зелёной зоне.'
+    }
+
+    this.waitingEl.hidden = phase !== 'waiting'
+    if (phase === 'waiting') {
+      this.waitCopyEl.textContent = `Клюёт. Кликай по кругу, чтобы сократить ожидание: ${Math.max(0, this.game.waitLeft).toFixed(1)} с.`
+    }
+
+    this.fightEl.hidden = phase !== 'reeling'
+    if (phase === 'reeling') {
+      const fish = this.game.hookedFish
+      this.fightFishEl.innerHTML = fish ? fishSvg(fish) : ''
+      this.fightFishEl.classList.toggle('rare', !!fish && fish.price >= 40)
+      this.fightNameEl.textContent = fish?.name ?? 'Рыба'
+      this.fightProgressEl.textContent = `${Math.round(this.game.reelProgress * 100)}%`
+      const zone = this.game.reelSafeZone()
+      this.reelZoneEl.style.left = `${((0.5 - zone / 2) * 100).toFixed(2)}%`
+      this.reelZoneEl.style.width = `${(zone * 100).toFixed(2)}%`
+      const tension = this.game.reelTension
+      this.reelMarkerEl.style.left = `${(tension * 100).toFixed(2)}%`
+      this.reelMarkerEl.classList.toggle('off', Math.abs(tension - 0.5) > zone / 2)
+      this.fightHelpEl.textContent = 'W или ↑ тянут, S или ↓ ослабляют. Держи маркер в светлой зоне.'
+    }
+
+    this.stowEl.hidden = phase !== 'stowing'
+    if (phase === 'stowing') {
+      const landed = this.game.landedFish
+      const fish = landed ? this.game.fishById(landed) : undefined
+      this.stowFishEl.innerHTML = fish ? fishSvg(fish) : ''
+      this.stowFishEl.classList.toggle('rare', !!fish && fish.price >= 40)
+      this.stowCopyEl.textContent = fish ? `${fish.name} на борту. В трюм или обратно в воду?` : 'Улов на борту.'
+    }
+  }
+
+  /** Решение по пойманной рыбе: в трюм или обратно в воду. */
+  private stowCatch() {
+    if (!this.game.stow()) this.announce('Трюм полон. Отбракуйте что-то или вернитесь домой.')
+    this.render()
+  }
+
+  private dropCatch() {
+    this.game.releaseFish()
+    this.render()
   }
 
   // ---------- Отрисовка ----------
@@ -170,6 +490,8 @@ export class Interface {
     this.viewport.classList.toggle('lost', this.game.phase === 'lost')
     this.renderHud()
     this.renderCommand()
+    // Слой рыбалки едет за фазой: без него он остался бы висеть с прошлой фазы.
+    this.renderFishing()
     this.renderSide()
   }
 
@@ -479,8 +801,46 @@ export class Interface {
           heading: where,
           copy: 'Автопилот ведёт лодку к острову. Клавиши WASD или стрелки берут курс вручную, отпустишь - автопилот снова поведёт. К причалу можно вернуться в любой момент.',
           actions: [
+            { label: 'Заброс', kind: 'primary', shortcut: 'E', run: () => this.beginFishing() },
             { label: 'Вернуться к причалу', kind: 'danger', run: () => this.game.dock() },
             { label: 'Трюм', run: () => this.toggleSide('hold') },
+          ],
+        }
+      case 'casting':
+        return {
+          speaker: 'Заброс',
+          heading: where,
+          copy: 'Удерживай кнопку или пробел - стрелка силы ползёт вверх. Отпусти в зелёной зоне: шанс выше и рыба крупнее.',
+          actions: [
+            { label: 'Домой', kind: 'danger', run: () => this.game.dock() },
+          ],
+        }
+      case 'waiting':
+        return {
+          speaker: 'Поклёвка',
+          heading: where,
+          copy: 'Крути кольцо - каждый клик снимает секунду ожидания. Дождёшься сама - поклёвка начнётся всё равно.',
+          actions: [
+            { label: 'Домой', kind: 'danger', run: () => this.game.dock() },
+          ],
+        }
+      case 'reeling':
+        return {
+          speaker: 'Вываживание',
+          heading: where,
+          copy: 'Держи маркер в светлой зоне: W или ↑ тянут, S или ↓ ослабляют. Вне зоны рыба рвёт леску.',
+          actions: [
+            { label: 'Домой', kind: 'danger', run: () => this.game.dock() },
+          ],
+        }
+      case 'stowing':
+        return {
+          speaker: 'Улов на борту',
+          heading: where,
+          copy: 'Рыба в лодке: в трюм или обратно в воду.',
+          actions: [
+            { label: 'В трюм', kind: 'primary', shortcut: 'E', run: () => this.stowCatch() },
+            { label: 'В воду', run: () => this.dropCatch() },
           ],
         }
       case 'market':
@@ -541,6 +901,12 @@ export class Interface {
     this.render()
   }
 
+  /** Начать заброс с причала или с воды: модель решает, можно ли сейчас ловить. */
+  private beginFishing() {
+    if (!this.game.beginCast()) this.announce('Забрасывать можно у острова или в море на ходу.')
+    this.render()
+  }
+
   private startNight() {
     if (!this.game.startNight()) this.announce('Ночь начинается только с причала.')
     this.render()
@@ -592,6 +958,11 @@ export class Interface {
         button.click()
         event.preventDefault()
       }
+    }
+    if (event.code === 'Space') {
+      event.preventDefault()
+      // Повторное keydown при удержании пробела шлёт браузер - на силу он влиять не должен.
+      if (!event.repeat) this.pressCast()
     }
   }
 

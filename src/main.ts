@@ -58,6 +58,12 @@ function boatTexture(): HTMLCanvasElement {
   return canvas
 }
 
+/** Дальность заброса от лодки до точки ловли, в мировых пикселях. */
+const CAST_REACH = 46
+
+/** Фазы, где в воде висят леска и поплавок. */
+const TACKLE_PHASES = new Set(['casting', 'waiting', 'reeling'])
+
 /** Контур острова точками Phaser: те же вершины, что и на карте. */
 function islandPolygon(id: string, cx: number, cy: number, radius: number): Phaser.Math.Vector2[] {
   return islandPoints(id, cx, cy, radius).map(([x, y]) => new Phaser.Math.Vector2(x, y));
@@ -72,6 +78,12 @@ class Water extends Phaser.Scene {
   private readonly model: Game
   private readonly ui: Interface
   private boat: Phaser.GameObjects.Image | null = null
+  /** Слой лески и поплавка: рисуется кодом каждый кадр, без текстур. */
+  private tackle: Phaser.GameObjects.Graphics | null = null
+  /** Точка заброса: держим, пока идёт рыбалка, иначе рыба ушла бы вместе с лодкой. */
+  private floatAt: { x: number; y: number } | null = null
+  /** Брызги с моментом появления: старые удаляются, круг расширяется и гаснет. */
+  private splashes: Array<{ x: number; y: number; at: number }> = []
 
   constructor() {
     super('water')
@@ -90,6 +102,9 @@ class Water extends Phaser.Scene {
     this.drawWater()
     this.drawIslands()
     this.boat = this.add.image(this.model.boat.x, this.model.boat.y, 'boat')
+    this.tackle = this.add.graphics().setDepth(1)
+    // События модели ведут картинку: звук уже слушает ui.ts, этот подписчик - только брызги.
+    this.model.onEvent((event) => this.onSceneEvent(event))
     this.scale.on('resize', this.resize, this)
   }
 
@@ -98,6 +113,7 @@ class Water extends Phaser.Scene {
     this.model.tick(seconds);
     this.ui.tick(seconds);
     this.syncBoat();
+    this.syncTackle();
   }
 
   /** Лодка и камеру идут за моделью: картинка не знает правил, а правила - картинки. */
@@ -142,6 +158,72 @@ class Water extends Phaser.Scene {
         g.fillRect(island.x - 26, island.y - 5, 52, 10)
       }
     }
+  }
+
+  /** Брызги по событиям рыбалки: заброс в любую зону и поклёвка. */
+  private onSceneEvent(event: string) {
+    if (event === 'bite' || event.startsWith('cast-')) this.splash(this.castPoint())
+  }
+
+  /** Точка заброса: впереди лодки по её курсу, нос смотрит вверх в текстуре. */
+  private castPoint(): { x: number; y: number } {
+    const boat = this.model.boat
+    return {
+      x: boat.x + Math.sin(boat.angle) * CAST_REACH,
+      y: boat.y - Math.cos(boat.angle) * CAST_REACH,
+    };
+  }
+
+  private splash(point: { x: number; y: number }) {
+    this.splashes.push({ x: point.x, y: point.y, at: this.time.now })
+    if (this.splashes.length > 8) this.splashes.shift()
+  }
+
+  /** Леска и поплавок живут только в фазах рыбалки: в остальные кадры слой пуст. */
+  private syncTackle() {
+    const fishing = TACKLE_PHASES.has(this.model.phase)
+    if (!fishing) {
+      this.floatAt = null
+      this.splashes.length = 0
+      this.tackle?.clear()
+      return
+    }
+    if (!this.floatAt) this.floatAt = this.castPoint()
+    this.drawTackle()
+  }
+
+  private drawTackle() {
+    const g = this.tackle
+    const drop = this.floatAt
+    const boat = this.model.boat
+    if (!g || !drop) return
+    g.clear()
+    const now = this.time.now
+    const progress = this.model.phase === 'reeling' ? this.model.reelProgress : 0
+    // Вываживание тянет поплавок к лодке: видно, что рыба идёт наверх.
+    const fx = boat.x + (drop.x - boat.x) * (1 - progress * 0.7)
+    const fy = boat.y + (drop.y - boat.y) * (1 - progress * 0.7)
+    const bob = Math.sin(now / 220) * 1.5
+    // леска от удилища до поплавка
+    g.lineStyle(1, 0xe8e2d2, 0.6)
+    g.lineBetween(boat.x, boat.y - 8, fx, fy + bob)
+    // поплавок: красное днище, светлая верхняя часть
+    g.fillStyle(0x8f4436, 1)
+    g.fillCircle(fx, fy + bob, 4.5)
+    g.fillStyle(0xf1e7d4, 1)
+    g.fillCircle(fx, fy + bob - 2.6, 4.5)
+    // волна на воде: в ожидании круг растёт и гаснет по кругу
+    const ring = this.model.phase === 'waiting' ? 10 + ((now / 240) % 3) * 3 : 9
+    g.lineStyle(1, 0x7fd4c1, 0.35)
+    g.strokeCircle(fx, fy, ring)
+    // брызги: расширяются и тают за 0.7 с
+    for (const s of this.splashes) {
+      const age = (now - s.at) / 700
+      if (age > 1) continue
+      g.lineStyle(1.5, 0x7fd4c1, 0.5 * (1 - age))
+      g.strokeCircle(s.x, s.y, 6 + age * 30)
+    }
+    this.splashes = this.splashes.filter((s) => now - s.at < 700)
   }
 
   /** При смене размера холст меняется, камера просто продолжает идти за лодкой. */

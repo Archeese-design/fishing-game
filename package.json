@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "check": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --test tests/game.test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --import ./tests/ts-hook.mjs --test tests/game.test.mjs",
     "build": "npm run check && vite build",
     "offline": "npm run build && node scripts/offline.mjs"
   },

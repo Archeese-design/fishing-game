@@ -109,7 +109,8 @@ export interface Tune {
 }
 
 export const DEFAULT_TUNING: Tune = {
-  lampDrain: 20,
+  // 0.45%/с при старте 100 - около 3.7 минуты ночи (по доку: фонарь на 3-5 минут)
+  lampDrain: 0.45,
   lampStart: 100,
   nightTarget: 'lighthouse',
   holdCols: 6,
@@ -996,6 +997,7 @@ export class Game {
   /** Рестарт после проигрыша ночи. */
   restartNight() {
     this.state.lamp.charge = DEFAULT_TUNING.lampStart;
+    this.state.nightTargetReached = false;
     this.state.lamp.on = false;
     this.state.boat.atSea = false;
     this.state.island = 'harbor';

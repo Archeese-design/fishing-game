@@ -230,6 +230,9 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
 .cast-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 7px 0 0; font-size: 11px; color: var(--ink-light); }
 .cast-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .cast-legend i { width: 12px; height: 8px; border-radius: 2px; }
+.cast-legend i.bad { background: #8f4436; }
+.cast-legend i.mid { background: #9a8540; }
+.cast-legend i.good { background: #4a7f68; }
 .cast .action { width: 100%; margin-top: 11px; }
 
 /* Поклёвка: кольцо, по которому кликают, чтобы рыба клюнула быстрее. */
